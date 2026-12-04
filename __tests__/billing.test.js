@@ -130,6 +130,60 @@ test('failAndRefundSwap on an uncharged analysis refunds nothing', async () => {
   assert.equal((await sql`SELECT status FROM swap_projects WHERE id=${p}`)[0].status, 'FAILED');
 });
 
+const submittedAgo = (id, minutes) =>
+  sql`UPDATE swap_projects SET submitted_at = now() - make_interval(mins => ${minutes}::int) WHERE id=${id}`;
+const swapRow = async id => (await sql`SELECT status,credits_charged,submitted_at FROM swap_projects WHERE id=${id}`)[0];
+
+test('claimSwapForRender claims a READY project once and stamps the time', async () => {
+  const u = await user(10), other = await user(10), p = await project(u, 'READY');
+  assert.equal(await B.claimSwapForRender(sql, { projectId: p, userId: other }), null, 'not their project');
+  const claimed = await B.claimSwapForRender(sql, { projectId: p, userId: u });
+  assert.equal(claimed.id, p);
+  assert.equal(claimed.status, 'SUBMITTING');
+  assert.ok(claimed.submitted_at, 'submitted_at is set');
+  assert.equal(await B.claimSwapForRender(sql, { projectId: p, userId: u }), null, 'second click claims nothing');
+});
+
+test('releaseStuckSwap refunds a stale claim once and reopens the project', async () => {
+  const u = await user(10), p = await project(u, 'READY');
+  await B.claimSwapForRender(sql, { projectId: p, userId: u });
+  await B.debitForSwap(sql, { projectId: p, userId: u, cost: 8 });
+  assert.equal(await B.releaseStuckSwap(sql, p), false, 'a fresh claim may still be in flight');
+  assert.equal(await credits(u), 2);
+  await submittedAgo(p, B.STUCK_SWAP_MINUTES + 1);
+  assert.equal(await B.releaseStuckSwap(sql, p), true);
+  assert.equal(await B.releaseStuckSwap(sql, p), false, 'refunds only once');
+  assert.equal(await credits(u), 10);
+  const row = await swapRow(p);
+  assert.deepEqual([row.status, row.credits_charged, row.submitted_at], ['READY', 0, null]);
+  // The reopened project can be rendered (and charged) again.
+  assert.ok(await B.claimSwapForRender(sql, { projectId: p, userId: u }));
+  assert.equal(await B.debitForSwap(sql, { projectId: p, userId: u, cost: 8 }), 2);
+});
+
+test('releaseStuckSwap reopens a stale claim that was never charged, refunding nothing', async () => {
+  const u = await user(10), p = await project(u, 'READY');
+  await B.claimSwapForRender(sql, { projectId: p, userId: u });
+  await submittedAgo(p, B.STUCK_SWAP_MINUTES + 1);
+  assert.equal(await B.releaseStuckSwap(sql, p), true);
+  assert.equal(await credits(u), 10);
+  assert.equal((await swapRow(p)).status, 'READY');
+});
+
+test('releaseStuckSwap leaves started, finished and pre-migration projects alone', async () => {
+  const u = await user(10);
+  for (const status of ['RENDERING', 'SUCCEEDED', 'FAILED']) {
+    const p = await project(u, status);
+    await sql`UPDATE swap_projects SET credits_charged=5 WHERE id=${p}`;
+    await submittedAgo(p, 60);
+    assert.equal(await B.releaseStuckSwap(sql, p), false, status);
+    assert.equal((await swapRow(p)).status, status);
+  }
+  const legacy = await project(u, 'SUBMITTING'); // submitted_at NULL
+  assert.equal(await B.releaseStuckSwap(sql, legacy), false);
+  assert.equal(await credits(u), 10);
+});
+
 const order = async (userId, { stars = 100, credits = 10 } = {}) => {
   const id = randomUUID();
   await sql`INSERT INTO topup_orders(id,user_id,pack_id,stars,credits) VALUES (${id},${userId},'starter',${stars},${credits})`;

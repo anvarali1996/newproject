@@ -4,11 +4,17 @@ import {getReplacement,cleanCast,SWAP_RATE} from '../../../../../lib/lovely.js';
 import {signedDownload,saveResult} from '../../../../../lib/r2.js';
 import {notifySwapOnce} from '../../../../../lib/telegram-delivery.js';
 import {badRequest,isTransient} from '../../../../../lib/errors.js';
-import {failAndRefundSwap} from '../../../../../lib/billing.js';
+import {failAndRefundSwap,releaseStuckSwap} from '../../../../../lib/billing.js';
 import {isUuid} from '../../../../../lib/ids.js';
 export const runtime='nodejs';
 export const maxDuration=120;
 
+function readyStatus(project,cast,message){
+  return Response.json({status:'READY',id:project.id,seconds:project.seconds,
+    rate:SWAP_RATE,cost:project.seconds*SWAP_RATE,
+    people:cast.map(x=>({id:x.id,preview:`/api/swap/preview/${project.id}/${x.id}`})),
+    ...(message?{message}:{})});
+}
 async function publicStatus(sql,project){
   if(project.status==='SUCCEEDED'&&project.output_key){
     const sent=project.notification_state==='sent'||await notifySwapOnce(sql,project);
@@ -16,9 +22,7 @@ async function publicStatus(sql,project){
       telegram:sent?'sent':'unavailable',progress:100});
   }
   if(project.status==='FAILED')return Response.json({status:'FAILED',message:project.error_message||'Video processing failed'});
-  if(project.status==='READY')return Response.json({status:'READY',id:project.id,seconds:project.seconds,
-    rate:SWAP_RATE,cost:project.seconds*SWAP_RATE,
-    people:(project.detected_cast||[]).map(x=>({id:x.id,preview:`/api/swap/preview/${project.id}/${x.id}`}))});
+  if(project.status==='READY')return readyStatus(project,project.detected_cast||[]);
   return null;
 }
 export async function GET(req,{params}){
@@ -47,10 +51,17 @@ export async function GET(req,{params}){
         return Response.json({status:'FAILED',message:'No recognizable people found. Try a better-lit video.'});
       }
       await sql`UPDATE swap_projects SET status='READY',detected_cast=${JSON.stringify(cast)}::jsonb WHERE id=${id}`;
-      return Response.json({status:'READY',id,seconds:project.seconds,rate:SWAP_RATE,cost:project.seconds*SWAP_RATE,
-        people:cast.map(x=>({id:x.id,preview:`/api/swap/preview/${id}/${x.id}`}))});
+      return readyStatus(project,cast);
     }
-    if(status==='ready'&&project.status!=='ANALYZING')return Response.json({status:'RENDERING',progress:null,message:'Preparing your render…'});
+    if(status==='ready'&&project.status!=='ANALYZING'){
+      // The provider has no render running. A SUBMITTING claim this old means the
+      // render request died before the provider took it: refund it and reopen.
+      if(project.status==='SUBMITTING'&&await releaseStuckSwap(sql,id)){
+        return readyStatus(project,project.detected_cast||[],
+          'The render did not start, so your credits were refunded. Please try again.');
+      }
+      return Response.json({status:'RENDERING',progress:null,message:'Preparing your render…'});
+    }
     if(['failed','cancelled'].includes(status)){
       await failAndRefundSwap(sql,id,'Video replacement failed');
       return Response.json({status:'FAILED',message:'Video replacement failed; charged credits were refunded'});

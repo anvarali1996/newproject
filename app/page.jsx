@@ -137,6 +137,8 @@ export default function Home(){
           setDetectedPeople(x.people||[]);
           setSwapCost(x.cost);
           setSwapRate(x.rate||12);
+          // e.g. a render that never started and was refunded.
+          if(x.message){setError(x.message);refreshUser().catch(()=>{});}
           return;
         }
         if(x.status==='SUCCEEDED'){

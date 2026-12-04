@@ -7,7 +7,7 @@ Shuningdek Telegram Stars to'lovlari, referral kreditlari va ko'p kishilik video
 ## 1. Hisoblar
 1. @BotFather bot yarating va tokenni oling, Telegram'da Mini App uchun /newapp.
 2. Neon'da loyiha oching; SQL Editor'da migratsiyalarni **shu tartibda, bir martadan** ishga tushiring:
-   `sql/schema.sql` → `sql/upgrade_v2.sql` → `sql/upgrade_v2_1.sql` → `sql/upgrade_v2_2.sql` → `sql/upgrade_viggle.sql` → `sql/upgrade_rate_limits.sql` → `sql/upgrade_omni.sql` → `sql/upgrade_text_image.sql`.
+   `sql/schema.sql` → `sql/upgrade_v2.sql` → `sql/upgrade_v2_1.sql` → `sql/upgrade_v2_2.sql` → `sql/upgrade_viggle.sql` → `sql/upgrade_rate_limits.sql` → `sql/upgrade_omni.sql` → `sql/upgrade_text_image.sql` → `sql/upgrade_swap_submitted.sql`.
    Faqat `schema.sql` yetarli emas: `credit_rates`, referral va `swap_projects` jadvallari keyingi fayllarda.
 3. Cloudflare R2'da `visionai-media` bucket yarating. R2 API tokens orqali object read/write kalitlarini yarating.
 4. Runway Dev dashboard'dan API key va test balans oling. Oddiy Runway veb obunasi har doim API balansi degani emas.
@@ -27,7 +27,7 @@ Video tayyor bo'lgach (yoki xato bo'lsa) Google'dagi interaction (rasm + video) 
 
 ### Text to Image (prompt → rasm, Runway yoki Gemini)
 Foydalanuvchi rasm tavsifini yozadi, AI'ni tanlaydi (Runway `gen4_image` 720p yoki Google Gemini `gemini-nano-banana-2.1` 1K) va shaklni belgilaydi (9:16, 1:1, 16:9). Narx: 1 kredit/rasm (Runway ~$0.05, Gemini ~$0.034). Narxni `credit_rates` jadvalidagi `text2img` qatori orqali o'zgartirasiz.
-1. Neon'da `sql/upgrade_text_image.sql` ni ishga tushiring (`upgrade_omni.sql` dan keyin). Ishga tushirmasangiz, rasm yaratish "Credit rate unavailable" xatosini beradi.
+1. Neon'da `sql/upgrade_text_image.sql` ni ishga tushiring (`upgrade_omni.sql` dan keyin). Ishga tushirmasangiz, rasm yaratish foydalanuvchiga "This option is not available right now" (503) xatosini beradi, Vercel log'ida esa `Credit rate unavailable for mode "text2img"` yoziladi.
 2. Runway hamisha mavjud. Gemini tanlovi `GEMINI_API_KEY` bo'lsa hamma uchun ko'rinadi (`OMNI_ENABLED` ga bog'liq emas).
 Rasm R2'ga `results/<user>/<job>.png|jpg|webp` bo'lib saqlanadi; turi fayl baytlaridan aniqlanadi.
 
@@ -95,6 +95,7 @@ Frontend `x-telegram-init-data` header'da `window.Telegram.WebApp.initData` yubo
 - Bu MVP kod: tashqi xizmatlar uchun real API kalitlar bilan jonli end-to-end sinov bu muhitda qilinmagan.
 - Video davomiyligi serverda MP4 faylning o'zidan o'lchanadi: video-to-video 2–10 s, Me in Video 3–30 s.
 - Kredit yechish va qaytarish bitta SQL statement'da bajariladi; boshlanmay qolgan yoki muvaffaqiyatsiz task kreditlari avtomatik qaytariladi (`lib/billing.js`). Provider task boshlanib, ID saqlanmay qolsa, u task yetim qoladi: monitoring qo'shing.
+- Ko'p kishilik almashtirishda render so'rovi provayderga yetmay uzilsa (timeout), loyiha `SUBMITTING` holatida qoladi. 10 daqiqadan keyin keyingi status so'rovi kreditni qaytaradi va loyihani qayta `READY` qiladi. Buning uchun `sql/upgrade_swap_submitted.sql` ni **deploy'dan oldin** ishga tushiring: busiz `/api/swap/render` ishlamaydi.
 - R2 yuklangan media turi sarlavha orqali tekshiriladi; fayl mazmunini tekshirish, malware/moderatsiya, rate limits, GDPR retention/deletion, foydalanish huquqi, referral abuse himoyasi qo'shilishi kerak.
 - Tayyor Runway output'ni R2'ga stream qilish `/api/status` ichida bajariladi; katta natijalarda Vercel vaqt limiti bo'lishi mumkin. Katta miqyos uchun queue/worker bilan ajrating.
 - Runway AI API kreditlari pullik bo'lishi mumkin; bepul signup kreditini production'da ehtiyotkorlik bilan oching.

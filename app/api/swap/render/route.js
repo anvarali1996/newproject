@@ -3,7 +3,7 @@ import {db} from '../../../../lib/db.js';
 import {verifySource} from '../../../../lib/r2.js';
 import {renderReplacement,costForSwap,isCastId} from '../../../../lib/lovely.js';
 import {badRequest,conflict,paymentRequired,readJson} from '../../../../lib/errors.js';
-import {debitForSwap,releaseSwapCharge} from '../../../../lib/billing.js';
+import {claimSwapForRender,debitForSwap,releaseSwapCharge} from '../../../../lib/billing.js';
 import {isUuid} from '../../../../lib/ids.js';
 export const runtime='nodejs';
 export const maxDuration=45;
@@ -15,11 +15,10 @@ export async function POST(req){
     if(!isUuid(body.id))throw badRequest('Invalid analysis ID');
     id=body.id; // only a validated ID reaches the recovery SQL in catch
     const sql=db();
-    // Claim this project once; concurrent clicks cannot charge twice.
-    const claimed=await sql`UPDATE swap_projects SET status='SUBMITTING'
-      WHERE id=${id} AND user_id=${user.id} AND status='READY' RETURNING *`;
-    if(!claimed.length)throw conflict('Analysis not ready or render already started');
-    const project=claimed[0];
+    // Claim this project once; concurrent clicks cannot charge twice. If this
+    // request dies while SUBMITTING, the status route refunds it later (releaseStuckSwap).
+    const project=await claimSwapForRender(sql,{projectId:id,userId:user.id});
+    if(!project)throw conflict('Analysis not ready or render already started');
     const cast=Array.isArray(project.detected_cast)?project.detected_cast:[];
     const keys=body.imageKeys;
     if(!keys||typeof keys!=='object'||Array.isArray(keys)||cast.length<1||cast.length>4 ||
