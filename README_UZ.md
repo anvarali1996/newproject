@@ -9,6 +9,16 @@ Shuningdek Telegram Stars to'lovlari, referral kreditlari va ko'p kishilik video
 2. Neon'da loyiha oching; SQL Editor'da migratsiyalarni **shu tartibda, bir martadan** ishga tushiring:
    `sql/schema.sql` → `sql/upgrade_v2.sql` → `sql/upgrade_v2_1.sql` → `sql/upgrade_v2_2.sql` → `sql/upgrade_viggle.sql` → `sql/upgrade_rate_limits.sql` → `sql/upgrade_omni.sql` → `sql/upgrade_text_image.sql` → `sql/upgrade_swap_submitted.sql`.
    Faqat `schema.sql` yetarli emas: `credit_rates`, referral va `swap_projects` jadvallari keyingi fayllarda.
+
+   **Qaysi migratsiyalar ishlaganini tekshirish.** SQL Editor'da:
+   ```sql
+   SELECT table_name FROM information_schema.tables WHERE table_schema='public' ORDER BY 1;
+   ```
+   To'liq bazada 8 ta jadval bo'ladi: `credit_rates, jobs, rate_limits, referral_awards, star_payments, swap_projects, topup_orders, users`.
+   Agar `topup_orders`, `star_payments` yoki `swap_projects` yo'q bo'lsa (masalan, `relation "swap_projects" does not exist` xatosi chiqsa yoki kredit sotib olish ishlamasa), `upgrade_v2.sql` / `upgrade_v2_2.sql` o'tkazib yuborilgan.
+   Bunday holatda **`sql/repair_missing_tables.sql`** ni ishga tushiring. U faqat yetishmayotgan jadvallarni va `swap_projects.submitted_at` ustunini qo'shadi, mavjud ma'lumotlarga tegmaydi va qayta ishga tushirilsa ham xavfsiz.
+   ⚠️ Buning uchun `upgrade_v2.sql` ni qayta ishga tushirmang: u `jobs_mode_check` cheklovini faqat `image, video, act` bilan qayta yaratadi va `hd` / `text2img` rejimlarini buzadi.
+   Skriptni albatta Vercel'dagi `DATABASE_URL` ko'rsatgan bazada ishga tushiring: Neon → Connect'dagi host (`ep-...`) Vercel'dagi qiymat bilan bir xil bo'lishi kerak.
 3. Cloudflare R2'da `visionai-media` bucket yarating. R2 API tokens orqali object read/write kalitlarini yarating.
 4. Runway Dev dashboard'dan API key va test balans oling. Oddiy Runway veb obunasi har doim API balansi degani emas.
 5. Vercel'da GitHub orqali loyihani deploy qiling.
