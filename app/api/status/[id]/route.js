@@ -4,6 +4,7 @@ import { DEFAULT_PROVIDER, cleanupTask, pollTask } from '../../../../lib/provide
 import { downloadResult, imageKind, saveResult, saveResultBytes, signedDownload } from '../../../../lib/r2.js';
 import { badRequest, isTransient } from '../../../../lib/errors.js';
 import { failAndRefundJob, refundStuckJob } from '../../../../lib/billing.js';
+import { isUuid } from '../../../../lib/ids.js';
 
 export const runtime = 'nodejs';
 export const maxDuration = 120;
@@ -15,7 +16,7 @@ export async function GET(req, context) {
     // 1. Telegram foydalanuvchisini tekshirish
     const user = auth(req);
     const { id } = await context.params;
-    if (!/^[0-9a-f-]{36}$/i.test(id)) throw badRequest('Invalid job ID');
+    if (!isUuid(id)) throw badRequest('Invalid job ID');
 
     const sql = db();
 

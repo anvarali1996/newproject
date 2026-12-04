@@ -1,8 +1,9 @@
 "use client";
-import {useCallback,useEffect,useRef,useState} from 'react';
+import {useCallback,useEffect,useState} from 'react';
 import {PACKS,priceFor,RATE} from '../lib/pricing.js';
 import {PRESETS,buildPrompt} from '../lib/prompt-presets.js';
 import {IMAGE_ASPECTS,MAX_IMAGE_PROMPT} from '../lib/text-image.js';
+import {isUuid} from '../lib/ids.js';
 
 const MODES=[
   {id:'image',icon:'✦',title:'Photo to Video',subtitle:'Bring a photo to life',detail:'5 or 10 sec',rate:'1 credit/sec'},
@@ -57,6 +58,8 @@ function ProcessingPanel({stage,progress,noun='video'}){
 // Remember in-progress work so it resumes if the Mini App is closed mid-generation.
 const JOB_KEY='visionai:lastJobId',SWAP_KEY='visionai:lastSwapId';
 function forget(key){try{window.localStorage.removeItem(key);}catch{}}
+// Retrying cannot fix these: expired Telegram login (401/403) or a job that is gone (404).
+const isFinalError=e=>[401,403,404].includes(e?.status);
 function secondsOf(file){
   return new Promise((resolve,reject)=>{
     const u=URL.createObjectURL(file),v=document.createElement('video');
@@ -82,19 +85,18 @@ export default function Home(){
   const [swapEnabled,setSwapEnabled]=useState(false);
   const [features,setFeatures]=useState({});
   const [imagePrompt,setImagePrompt]=useState(''),[engine,setEngine]=useState('runway'),[aspect,setAspect]=useState('portrait');
-  const stopRef=useRef(false);
   const api=useCallback(async(path,method='GET',body=null)=>{
     const res=await fetch(path,{method,headers:{'x-telegram-init-data':init,...(body?{'Content-Type':'application/json'}:{})},
       ...(body?{body:JSON.stringify(body)}:{}),cache:'no-store'});
     let data;try{data=await res.json();}catch{throw Error(`API ${res.status}: invalid response`);}
-    if(!res.ok)throw Error(data.error||`API ${res.status}`);
+    if(!res.ok)throw Object.assign(Error(data.error||`API ${res.status}`),{status:res.status});
     return data;
   },[init]);
   const refreshUser=useCallback(async()=>{if(init){const d=await api('/api/me');setUser(d.user);setReferral(d.referral);setFeatures(d.features||{});}},[init,api]);
   useEffect(()=>{
     // Resume a video that was still processing if the Mini App was closed.
-    try{const previous=window.localStorage.getItem(SWAP_KEY);if(previous&&/^[0-9a-f-]{36}$/i.test(previous)){setMode('video');setVideoWorkflow('people');setScanId(previous);setScanStatus('ANALYZING');}}catch{}
-    try{const previousJob=window.localStorage.getItem(JOB_KEY);if(previousJob&&/^[0-9a-f-]{36}$/i.test(previousJob))setJobId(previousJob);}catch{}
+    try{const previous=window.localStorage.getItem(SWAP_KEY);if(isUuid(previous)){setMode('video');setVideoWorkflow('people');setScanId(previous);setScanStatus('ANALYZING');}}catch{}
+    try{const previousJob=window.localStorage.getItem(JOB_KEY);if(isUuid(previousJob))setJobId(previousJob);}catch{}
     const tg=window.Telegram?.WebApp;tg?.ready();tg?.expand();
     const value=tg?.initData||(location.hostname==='localhost'?'dev:local':'');
     setInit(value);
@@ -102,24 +104,28 @@ export default function Home(){
   useEffect(()=>{if(init){refreshUser().catch(e=>setError(e.message));api('/api/pricing').then(x=>{setRates(x.rates);setSwapEnabled(!!x.swapEnabled);setSwapRate(x.swapRate||12);}).catch(e=>setError(e.message));}},[init,refreshUser,api]);
   useEffect(()=>{
     if(!jobId||!init)return;
-    stopRef.current=false;let timer;
+    // Each effect run owns its own flag: a slow request for an earlier job must
+    // not resume polling (or overwrite the screen) after a new job has started.
+    let cancelled=false,timer;
     const poll=async()=>{
       try{
         const j=await api(`/api/status/${jobId}`);
-        if(stopRef.current)return;
+        if(cancelled)return;
         setJob(j);
         if(['SUCCEEDED','FAILED'].includes(j.status)){forget(JOB_KEY);refreshUser().catch(()=>{});return;}
       }catch(e){
-        if(stopRef.current)return;
+        if(cancelled)return;
         setError(e.message);
-        if(/not found/i.test(e.message)){forget(JOB_KEY);return;}
+        if(isFinalError(e)){if(e.status===404)forget(JOB_KEY);return;}
       }
-      timer=setTimeout(poll,5000);
+      if(!cancelled)timer=setTimeout(poll,5000);
     };
-    poll();return ()=>{stopRef.current=true;clearTimeout(timer);};
+    poll();return ()=>{cancelled=true;clearTimeout(timer);};
   },[jobId,init,api,refreshUser]);
   useEffect(()=>{
-    if(!scanId||!init||['READY','FAILED','SUCCEEDED'].includes(scanStatus))return;
+    // UPLOADING: portraits are going up and the server still says READY, which would
+    // end this poll and replace the upload panel; renderPeople restarts it.
+    if(!scanId||!init||['UPLOADING','READY','FAILED','SUCCEEDED'].includes(scanStatus))return;
     let cancelled=false,timer;
     const poll=async()=>{
       try{
@@ -131,6 +137,8 @@ export default function Home(){
           setDetectedPeople(x.people||[]);
           setSwapCost(x.cost);
           setSwapRate(x.rate||12);
+          // e.g. a render that never started and was refunded.
+          if(x.message){setError(x.message);refreshUser().catch(()=>{});}
           return;
         }
         if(x.status==='SUCCEEDED'){
@@ -144,7 +152,7 @@ export default function Home(){
       }catch(err){
         if(cancelled)return;
         setError(err.message);
-        if(/not found/i.test(err.message)){forget(SWAP_KEY);return;}
+        if(isFinalError(err)){if(err.status===404)forget(SWAP_KEY);return;}
       }
       if(!cancelled)timer=setTimeout(poll,5000);
     };
@@ -260,7 +268,12 @@ export default function Home(){
     setError('');setPayBusy(packId);
     try{
       const {invoiceUrl}=await api('/api/shop/invoice','POST',{packId});
-      window.Telegram.WebApp.openInvoice(invoiceUrl,()=>{setTimeout(()=>refreshUser().catch(()=>{}),1500);});
+      // Credits arrive through the Stars webhook, which can lag behind this callback:
+      // check a few times instead of once, so a paid user does not see the old balance.
+      window.Telegram.WebApp.openInvoice(invoiceUrl,status=>{
+        const delays=status==='paid'?[1500,4000,8000,15000]:[1500];
+        for(const ms of delays)setTimeout(()=>refreshUser().catch(()=>{}),ms);
+      });
     }catch(e){setError(e.message);}
     finally{setPayBusy('');}
   }
