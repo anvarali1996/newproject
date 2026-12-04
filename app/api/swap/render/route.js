@@ -4,6 +4,7 @@ import {verifySource} from '../../../../lib/r2.js';
 import {renderReplacement,costForSwap,isCastId} from '../../../../lib/lovely.js';
 import {badRequest,conflict,paymentRequired,readJson} from '../../../../lib/errors.js';
 import {debitForSwap,releaseSwapCharge} from '../../../../lib/billing.js';
+import {isUuid} from '../../../../lib/ids.js';
 export const runtime='nodejs';
 export const maxDuration=45;
 export async function POST(req){
@@ -11,7 +12,7 @@ export async function POST(req){
   try{
     user=auth(req);
     const body=await readJson(req);
-    if(typeof body.id!=='string'||!/^[0-9a-f-]{36}$/i.test(body.id))throw badRequest('Invalid analysis ID');
+    if(!isUuid(body.id))throw badRequest('Invalid analysis ID');
     id=body.id; // only a validated ID reaches the recovery SQL in catch
     const sql=db();
     // Claim this project once; concurrent clicks cannot charge twice.

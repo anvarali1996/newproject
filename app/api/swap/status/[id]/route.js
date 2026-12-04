@@ -5,6 +5,7 @@ import {signedDownload,saveResult} from '../../../../../lib/r2.js';
 import {notifySwapOnce} from '../../../../../lib/telegram-delivery.js';
 import {badRequest,isTransient} from '../../../../../lib/errors.js';
 import {failAndRefundSwap} from '../../../../../lib/billing.js';
+import {isUuid} from '../../../../../lib/ids.js';
 export const runtime='nodejs';
 export const maxDuration=120;
 
@@ -23,7 +24,7 @@ async function publicStatus(sql,project){
 export async function GET(req,{params}){
   try{
     const user=auth(req);const {id}=await params;
-    if(!/^[0-9a-f-]{36}$/i.test(id))throw badRequest('Invalid analysis ID');
+    if(!isUuid(id))throw badRequest('Invalid analysis ID');
     const sql=db();
     const rows=await sql`SELECT * FROM swap_projects WHERE id=${id} AND user_id=${user.id}`;
     if(!rows.length)return Response.json({error:'Not found'},{status:404});

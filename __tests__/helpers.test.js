@@ -6,7 +6,8 @@ import { mp4Duration } from '../lib/mp4-duration.js';
 import { buildPrompt, PRESETS } from '../lib/prompt-presets.js';
 import { imageAspect, imagePrompt } from '../lib/text-image.js';
 import { referrerFromVerifiedInitData, referralUrl } from '../lib/referral-utils.js';
-import { costForSwap, cleanCast, isCastId } from '../lib/lovely.js';
+import { costForSwap, cleanCast, isCastId, swapRateFrom, DEFAULT_SWAP_RATE } from '../lib/lovely.js';
+import { isUuid } from '../lib/ids.js';
 
 const status400 = e => e.status === 400;
 
@@ -28,8 +29,9 @@ test('priceFor rejects bad durations and modes with 400', () => {
 });
 
 test('priceFor refuses a missing or invalid DB rate instead of charging 0', () => {
-  assert.throws(() => priceFor('image', 5, { image: 0 }), e => !e.status);
-  assert.throws(() => priceFor('image', 5, {}), e => !e.status);
+  // 503 with a safe message: a missing credit_rates row is our setup problem, not the user's.
+  assert.throws(() => priceFor('image', 5, { image: 0 }), e => e.status === 503 && !/credit_rates/.test(e.message));
+  assert.throws(() => priceFor('image', 5, {}), e => e.status === 503);
 });
 
 test('credit packs are positive integers and bigger packs are cheaper per credit', () => {
@@ -144,4 +146,19 @@ test('imagePrompt tidies the description and bounds it; imageAspect allows only 
   assert.equal(imageAspect(), 'portrait');
   for (const a of ['portrait', 'square', 'landscape']) assert.equal(imageAspect(a), a);
   for (const bad of ['wide', 'toString', '__proto__', null]) assert.throws(() => imageAspect(bad), status400, String(bad));
+});
+
+test('swapRateFrom accepts whole numbers 1-1000 and falls back on typos or fractions', () => {
+  assert.equal(swapRateFrom('15'), 15);
+  assert.equal(swapRateFrom('1000'), 1000);
+  for (const bad of [undefined, '', 'abc', '12.5', '0', '-3', '1001']) assert.equal(swapRateFrom(bad), DEFAULT_SWAP_RATE, String(bad));
+  assert.ok(Number.isInteger(costForSwap(5, swapRateFrom('abc'))));
+});
+
+test('isUuid accepts only real UUIDs', () => {
+  assert.ok(isUuid('3f2b8c1e-9a4d-4e6f-8b2a-1c3d5e7f9a0b'));
+  assert.ok(isUuid('3F2B8C1E-9A4D-4E6F-8B2A-1C3D5E7F9A0B'));
+  for (const bad of ['-'.repeat(36), 'a'.repeat(36), '3f2b8c1e9a4d4e6f8b2a1c3d5e7f9a0b', '', null, 42, ' 3f2b8c1e-9a4d-4e6f-8b2a-1c3d5e7f9a0b']) {
+    assert.equal(isUuid(bad), false, String(bad));
+  }
 });
