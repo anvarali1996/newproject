@@ -129,3 +129,33 @@ test('failAndRefundSwap on an uncharged analysis refunds nothing', async () => {
   assert.equal(await credits(u), 10);
   assert.equal((await sql`SELECT status FROM swap_projects WHERE id=${p}`)[0].status, 'FAILED');
 });
+
+const order = async (userId, { stars = 100, credits = 10 } = {}) => {
+  const id = randomUUID();
+  await sql`INSERT INTO topup_orders(id,user_id,pack_id,stars,credits) VALUES (${id},${userId},'starter',${stars},${credits})`;
+  return id;
+};
+
+test('creditStarsPayment credits a matching order exactly once, even if Telegram repeats the update', async () => {
+  const u = await user(0), o = await order(u);
+  assert.equal(await B.isPayableOrder(sql, { orderId: o, userId: u, stars: 100 }), true);
+  const pay = { chargeId: `ch_${randomUUID()}`, orderId: o, userId: u, stars: 100 };
+  assert.equal(await B.creditStarsPayment(sql, pay), true);
+  assert.equal(await B.creditStarsPayment(sql, pay), false);
+  assert.equal(await credits(u), 10);
+  assert.equal((await sql`SELECT status FROM topup_orders WHERE id=${o}`)[0].status, 'paid');
+  assert.equal(await B.isPayableOrder(sql, { orderId: o, userId: u, stars: 100 }), false);
+});
+
+test('creditStarsPayment refuses a wrong amount, a wrong payer or a second charge for a paid order', async () => {
+  const u = await user(0), other = await user(0), o = await order(u);
+  assert.equal(await B.isPayableOrder(sql, { orderId: o, userId: u, stars: 1 }), false);
+  assert.equal(await B.isPayableOrder(sql, { orderId: o, userId: other, stars: 100 }), false);
+  assert.equal(await B.creditStarsPayment(sql, { chargeId: `ch_${randomUUID()}`, orderId: o, userId: u, stars: 1 }), false);
+  assert.equal(await B.creditStarsPayment(sql, { chargeId: `ch_${randomUUID()}`, orderId: o, userId: other, stars: 100 }), false);
+  assert.equal(await B.creditStarsPayment(sql, { chargeId: `ch_${randomUUID()}`, orderId: o, userId: u, stars: 100 }), true);
+  assert.equal(await B.creditStarsPayment(sql, { chargeId: `ch_${randomUUID()}`, orderId: o, userId: u, stars: 100 }), false);
+  assert.equal(await credits(u), 10);
+  assert.equal(await credits(other), 0);
+  assert.equal(await B.isPayableOrder(sql, { orderId: randomUUID(), userId: u, stars: 100 }), false);
+});

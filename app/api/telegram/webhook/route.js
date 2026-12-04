@@ -1,5 +1,7 @@
 import { timingSafeEqual } from 'node:crypto';
 import { db } from '../../../../lib/db.js';
+import { isUuid } from '../../../../lib/ids.js';
+import { creditStarsPayment, isPayableOrder } from '../../../../lib/billing.js';
 export const runtime='nodejs';
 
 function equalSecret(a,b){
@@ -21,12 +23,12 @@ export async function POST(req){
     const update=await req.json(),sql=db();
     if(update.pre_checkout_query){
       const q=update.pre_checkout_query;
-      const found=await sql`SELECT id FROM topup_orders WHERE id::text=${q.invoice_payload}
-        AND user_id=${String(q.from.id)} AND stars=${q.total_amount}
-        AND status='pending' AND ${q.currency}='XTR'`;
+      // Payloads are our order UUIDs; comparing as uuid (not id::text) uses the primary key.
+      const ok=isUuid(q.invoice_payload)&&!!q.from?.id&&q.currency==='XTR'&&
+        await isPayableOrder(sql,{orderId:q.invoice_payload,userId:String(q.from.id),stars:q.total_amount});
       await telegram('answerPreCheckoutQuery',{
-        pre_checkout_query_id:q.id,ok:found.length===1,
-        ...(found.length?{}:{error_message:'Order not found or already paid. Please try a new purchase.'})
+        pre_checkout_query_id:q.id,ok,
+        ...(ok?{}:{error_message:'Order not found or already paid. Please try a new purchase.'})
       });
       return Response.json({ok:true});
     }
@@ -34,27 +36,13 @@ export async function POST(req){
       const pay=update.message.successful_payment;
       const sender=String(update.message.from?.id||'');
       const charge=pay.telegram_payment_charge_id;
-      if(pay.currency!=='XTR'||!sender||!charge||!pay.invoice_payload)return Response.json({ok:true});
-      // Single atomic statement, safe against duplicated Telegram webhooks.
-      // Invoice amount and sender must match the stored order exactly.
-      const credited=await sql`
-        WITH inserted AS (
-          INSERT INTO star_payments(charge_id,order_id,user_id,stars)
-          SELECT ${charge},o.id,o.user_id,o.stars FROM topup_orders o
-          WHERE o.id::text=${pay.invoice_payload} AND o.user_id=${sender}
-            AND o.stars=${pay.total_amount} AND o.status='pending'
-          ON CONFLICT DO NOTHING
-          RETURNING order_id
-        ), paid AS (
-          UPDATE topup_orders SET status='paid'
-          WHERE id IN (SELECT order_id FROM inserted) AND status='pending'
-          RETURNING user_id,credits
-        )
-        UPDATE users SET credits=users.credits+paid.credits
-        FROM paid WHERE users.id=paid.user_id
-        RETURNING users.id
-      `;
-      if(!credited.length){
+      if(pay.currency!=='XTR'||!sender||!charge||!isUuid(pay.invoice_payload)){
+        console.error('[Telegram Stars webhook] PAID BUT NOT CREDITED - unexpected payment, review manually',
+          {charge,order:pay.invoice_payload,user:sender,currency:pay.currency,stars:pay.total_amount});
+        return Response.json({ok:true});
+      }
+      const credited=await creditStarsPayment(sql,{chargeId:charge,orderId:pay.invoice_payload,userId:sender,stars:pay.total_amount});
+      if(!credited){
         // A duplicate webhook is expected; a paid charge that matched no order means
         // the user paid Stars and got nothing, so it must be visible for a manual fix.
         const seen=await sql`SELECT 1 FROM star_payments WHERE charge_id=${charge}`;
