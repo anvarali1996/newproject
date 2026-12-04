@@ -65,6 +65,20 @@ node --env-file=.env.local scripts/set-r2-lifecycle.mjs --apply   # yozadi (--da
 Bucket'dagi boshqa lifecycle qoidalari saqlanib qoladi. Buning uchun **Admin Read & Write** R2 token kerak (app'ning Object Read & Write tokeni yetmaydi); admin tokenni faqat shu skript uchun ishlating, Vercel'ga qo'ymang.
 Yoki dashboard orqali: R2 → bucket → Settings → Object lifecycle rules → Add rule: prefix `uploads/`, objects'ni 7 kundan keyin o'chirish.
 
+### Fon sweeper (foydalanuvchi ilovani yopib qo'ysa)
+Natijani R2'ga saqlash va muvaffaqiyatsiz task uchun kreditni qaytarish odatda status so'rovida, ya'ni foydalanuvchi ilovani ochib turganda bajariladi. Foydalanuvchi ilovani yopib qo'ysa, bu ishni `GET /api/cron/sweep` bajaradi. Uni `.github/workflows/sweep.yml` har 15 daqiqada chaqiradi. Sweeper:
+- 5 daqiqadan eski va tugamagan job hamda swap'larni xuddi status route kabi bir qadam oldinga suradi: tayyor natijani saqlaydi, provayder xato bergan bo'lsa kreditni qaytaradi, boshlanmay qolgan render kreditini qaytaradi;
+- tayyor, lekin Telegram'ga yuborilmagan swap videolarini chatga yuboradi;
+- **24 soatda** tugamagan job yoki swap'ni (swap uchun muddat render boshlangan paytdan hisoblanadi) to'xtatadi, kreditni qaytaradi va provayderdagi task'ni bekor qiladi. Bu qoida foydalanuvchining status so'rovida ham ishlaydi.
+
+Yoqish:
+1. 20+ belgili tasodifiy qiymat yarating: `node -e "console.log(require('crypto').randomBytes(24).toString('base64url'))"`.
+2. Vercel → Environment Variables: `CRON_SECRET=<qiymat>`, so'ng redeploy.
+3. GitHub → repo → Settings → Secrets and variables → Actions → New repository secret: `CRON_SECRET` (xuddi shu qiymat) va `SWEEP_URL` (`https://YOUR_PROJECT.vercel.app`, oxirida `/` siz).
+4. GitHub → Actions → Sweep → **Run workflow** bilan tekshiring: log'da `{"jobs":{...},"swaps":{...}}` chiqishi kerak.
+
+Secret'lar o'rnatilmaguncha workflow ogohlantirish bilan o'tkazib yuboriladi, endpoint esa 503 qaytaradi. GitHub jadvalni bir necha daqiqa kechiktirib ishga tushirishi mumkin. Public repo'da 60 kun commit bo'lmasa, jadval to'xtatiladi: Actions sahifasidan qayta yoqing.
+
 ## 4. Ishga tushirish
 ```bash
 npm install
@@ -98,16 +112,17 @@ node --env-file=.env.local scripts/set-webhook.mjs https://YOUR_PROJECT.vercel.a
 - `POST /api/upload`: user'ga tegishli fayl uchun R2 signed PUT URL.
 - `POST /api/generate`: R2 HEAD va ownership tekshiruvi, Neon kredit debiti, provayder task start. `text2img` uchun `{mode:'text2img', prompt, engine:'runway'|'gemini', aspect:'portrait'|'square'|'landscape'}`.
 - `GET /api/status/:id`: task statusini provayderdan so'raydi; tayyor video yoki rasmni R2'ga ko'chiradi va signed GET URL beradi (`media: 'video'|'image'`).
+- `GET /api/cron/sweep`: fon sweeper (`Authorization: Bearer <CRON_SECRET>` kerak), yuqoridagi "Fon sweeper" bo'limiga qarang.
 
 Frontend `x-telegram-init-data` header'da `window.Telegram.WebApp.initData` yuboradi, server HMAC va `auth_date`ni tekshiradi.
 
 ## Muhim cheklovlar va production oldidan
 - Bu MVP kod: tashqi xizmatlar uchun real API kalitlar bilan jonli end-to-end sinov bu muhitda qilinmagan.
 - Video davomiyligi serverda MP4 faylning o'zidan o'lchanadi: video-to-video 2–10 s, Me in Video 3–30 s.
-- Kredit yechish va qaytarish bitta SQL statement'da bajariladi; boshlanmay qolgan yoki muvaffaqiyatsiz task kreditlari avtomatik qaytariladi (`lib/billing.js`). Provider task boshlanib, ID saqlanmay qolsa, u task yetim qoladi: monitoring qo'shing.
+- Kredit yechish va qaytarish bitta SQL statement'da bajariladi; boshlanmay qolgan yoki muvaffaqiyatsiz task kreditlari avtomatik qaytariladi (`lib/billing.js`). Provider task boshlanib, ID'sini bazaga yozish bir necha urinishda ham muvaffaqiyatsiz bo'lsa, kredit qaytariladi va task provayderda bekor qilinadi (Runway, Gemini). Viggle task'ni bekor qilish imkonini bermaydi: bunday holat log'da `could not be recorded` deb ko'rinadi. Agar provayder javob bermay timeout bo'lsa, task ID umuman kelmaydi, bunday task'ni avtomatik bekor qilib bo'lmaydi.
 - Ko'p kishilik almashtirishda render so'rovi provayderga yetmay uzilsa (timeout), loyiha `SUBMITTING` holatida qoladi. 10 daqiqadan keyin keyingi status so'rovi kreditni qaytaradi va loyihani qayta `READY` qiladi. Buning uchun `sql/upgrade_swap_submitted.sql` ni **deploy'dan oldin** ishga tushiring: busiz `/api/swap/render` ishlamaydi.
 - R2 yuklangan media turi sarlavha orqali tekshiriladi; fayl mazmunini tekshirish, malware/moderatsiya, rate limits, GDPR retention/deletion, foydalanish huquqi, referral abuse himoyasi qo'shilishi kerak.
-- Tayyor Runway output'ni R2'ga stream qilish `/api/status` ichida bajariladi; katta natijalarda Vercel vaqt limiti bo'lishi mumkin. Katta miqyos uchun queue/worker bilan ajrating.
+- Tayyor natijani R2'ga saqlash `/api/status` ichida yoki fon sweeper'ida bajariladi; katta natijalarda Vercel vaqt limiti bo'lishi mumkin. Katta miqyos uchun queue/worker bilan ajrating.
 - Runway AI API kreditlari pullik bo'lishi mumkin; bepul signup kreditini production'da ehtiyotkorlik bilan oching.
 - Foydalanuvchi yuborgan media ustida ishlash huquqi mavjud bo'lishi shart.
 - Video havolasi importi MVP'da yo'q; foydalanuvchi video faylini upload qiladi. Keyin ruxsatli HTTPS video URL va SSRF himoyasi qo'shilishi mumkin.

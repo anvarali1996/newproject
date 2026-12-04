@@ -92,6 +92,22 @@ test('runway poll reads status and the first output URL', async t => {
   assert.equal(calls[0].url, `https://api.dev.runwayml.com/v1/tasks/${TASK}`);
 });
 
+test('runway cleanup cancels a running task (or deletes a finished one) and never throws', async t => {
+  t.mock.method(globalThis, 'fetch', async (url, init = {}) => {
+    calls.push({ url: String(url), ...init });
+    return new Response(null, { status: 204 }); // Runway answers DELETE with no body
+  });
+  await cleanupTask('runway', TASK);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, `https://api.dev.runwayml.com/v1/tasks/${TASK}`);
+  assert.equal(calls[0].method, 'DELETE');
+  assert.equal(calls[0].headers.Authorization, 'Bearer test-runway');
+  t.mock.restoreAll(); calls = [];
+  mockFetch(t, { error: 'Task not found' }, 404);
+  await cleanupTask('runway', TASK); // logged, not thrown
+  assert.equal(calls.length, 1);
+});
+
 test('pollTask hides non-HTTPS or missing video URLs', async t => {
   mockFetch(t, { status: 'SUCCEEDED', output: ['http://insecure/out.mp4'] });
   assert.deepEqual(await pollTask('runway', TASK), { state: 'SUCCEEDED', outputUrl: null, outputBytes: null });
@@ -232,7 +248,7 @@ test('cleanupTask deletes the omni interaction and never throws', async t => {
 
   mockOmni(t, { error: 'gone' }, { status: 404 });
   await cleanupTask('omni', OMNI_ID); // logged, not thrown
-  await cleanupTask('runway', TASK); // providers without cleanup are a no-op
+  await cleanupTask('viggle', TASK); // providers without cleanup are a no-op
   await cleanupTask('omni', '../x'); // malformed IDs never reach the network
   assert.equal(calls.length, 1);
 });
