@@ -2,12 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { auth, jsonError } from '../../../lib/auth.js';
 import { db, upsertUser } from '../../../lib/db.js';
 import { verifySource, verifiedVideoSeconds } from '../../../lib/r2.js';
-import { chooseProvider, startTask } from '../../../lib/providers/index.js';
+import { chooseProvider, cleanupTask, startTask } from '../../../lib/providers/index.js';
 import { billedPrice } from '../../../lib/pricing-db.js';
 import { buildPrompt } from '../../../lib/prompt-presets.js';
 import { imageAspect, imagePrompt } from '../../../lib/text-image.js';
 import { badRequest, forbidden, paymentRequired, readJson } from '../../../lib/errors.js';
-import { debitAndCreateJob, failAndRefundJob } from '../../../lib/billing.js';
+import { debitAndCreateJob, failAndRefundJob, recordTaskStarted } from '../../../lib/billing.js';
 import { enforceRateLimit } from '../../../lib/rate-limit.js';
 export const runtime = 'nodejs';
 export const maxDuration = 60;
@@ -61,8 +61,18 @@ export async function POST(req) {
     const taskId = await startTask(provider, {
       mode, sourceUrl, performanceUrl: performanceUri, prompt: mode === 'act' ? '' : prompt.trim(), seconds, aspect,
     });
-    // runway_id holds the task ID of whichever provider runs the job.
-    await sql`UPDATE jobs SET runway_id=${taskId},status='PENDING' WHERE id=${jobId}`;
+    // runway_id holds the task ID of whichever provider runs the job. If it
+    // cannot be saved, the job is refunded below, so stop the provider too:
+    // otherwise it keeps running (and charging us) for a result nobody gets.
+    let recorded = false;
+    try { recorded = await recordTaskStarted(sql, jobId, taskId); }
+    finally {
+      if (!recorded) {
+        console.error(`[VisionAI] ${provider} task ${taskId} for job ${jobId} could not be recorded; cancelling it if the provider allows`);
+        await cleanupTask(provider, taskId);
+      }
+    }
+    if (!recorded) throw new Error(`Job ${jobId} was no longer starting when its task was recorded`);
     return Response.json({ id: jobId, status: 'PENDING', remaining, cost, seconds, provider });
   } catch (e) {
     // jobId is set only once the user has been charged for this job.

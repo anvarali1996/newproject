@@ -87,6 +87,33 @@ test('refundStuckJob refunds only old STARTING jobs without a provider task', as
   assert.equal(await credits(u), 15);
 });
 
+test('recordTaskStarted saves the provider task on a STARTING job, once', async () => {
+  const u = await user(20), j = job(u);
+  await B.debitAndCreateJob(sql, j);
+  assert.equal(await B.recordTaskStarted(sql, j.id, 'task_1'), true);
+  const [row] = await sql`SELECT status,runway_id FROM jobs WHERE id=${j.id}`;
+  assert.deepEqual([row.status, row.runway_id], ['PENDING', 'task_1']);
+  assert.equal(await B.recordTaskStarted(sql, j.id, 'task_2'), false, 'never overwrites a recorded task');
+  const failed = job(u);
+  await B.debitAndCreateJob(sql, failed);
+  await B.failAndRefundJob(sql, failed.id, 'x');
+  assert.equal(await B.recordTaskStarted(sql, failed.id, 'task_3'), false, 'a refunded job gets no task');
+});
+
+test('recordTaskStarted retries a failed write, then gives up with the error', async () => {
+  const u = await user(20), j = job(u);
+  await B.debitAndCreateJob(sql, j);
+  let calls = 0;
+  const flaky = failures => async (...args) => { calls++; if (calls <= failures) throw Error('connection reset'); return sql(...args); };
+  assert.equal(await B.recordTaskStarted(flaky(2), j.id, 'task_ok', { delayMs: 1 }), true);
+  assert.equal(calls, 3);
+  calls = 0;
+  const other = job(u);
+  await B.debitAndCreateJob(sql, other);
+  await assert.rejects(B.recordTaskStarted(flaky(9), other.id, 'task_x', { delayMs: 1 }), /connection reset/);
+  assert.equal(calls, 3);
+});
+
 test('debitForSwap records the charge on the project atomically', async () => {
   const u = await user(10), p = await project(u);
   assert.equal(await B.debitForSwap(sql, { projectId: p, userId: u, cost: 8 }), 2);
